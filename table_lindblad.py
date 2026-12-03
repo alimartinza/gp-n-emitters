@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """
-table_lindblad.py -- Table II of the paper (full Lindblad simulations).
+table_lindblad.py -- supplementary full Lindblad diagnostics (not in the paper;
+an earlier version of the paper had them as Table II).
 
 Conventions as in make_figures.py: H_eff = H - i Gamma,
 Gamma = (gamma/2) a^dag a + (p/2) sum sigma_+ sigma_-.  Units g = 1.

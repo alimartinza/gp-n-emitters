@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """
-staircase.py -- delta_phi(t) along the whole evolution (Sec. "Numerical
-verification", remarks on the branch of the phase).
+staircase.py -- delta_phi(t) along the whole evolution (supplementary; backs the
+windows with delta_phi = pi of Sec. "Protection of the GP via chiral symmetry").
 
 On the chiral locus, delta_phi(t) = phi_g(t) - phi_u(t) takes only the values
 0 and +-pi at every instant; +-pi appears only briefly, when the open and

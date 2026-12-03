@@ -1,19 +1,23 @@
 #!/usr/bin/env python
 """
-make_figures.py -- figures of main_n_emmiters.tex (self-contained).
+make_figures.py -- figures of the paper (self-contained).
 
 Conventions (as in the paper): S_a = 1/2 sum sigma_a, H_eff = H - i Gamma,
 Gamma = (gamma/2) a^dag a + (p/2) sum sigma_+ sigma_-.  Units g = 1.
-Default parameters: gamma = 0.1, p = 0.05, k = 0.25, J = -0.15,
-chi = 2(k-J), Delta = chi(2n-N) (chiral locus).
+Default parameters: gamma = 0.1, p = 0.05, k = 0.25, J = 0.15,
+chi = 2(k-J), Delta = chi(2n-N) (chiral condition).
 
 Geometric phase: phi = arg<psi(0)|psi(t)> - Im int <psi|dpsi>   (Mukunda-Simon),
 computed gauge-invariantly from step overlaps.
 
 Gauges: loops z(t) = <psi0|psi(t)> are drawn in the no-jump (Schrodinger) gauge,
 psi(t) = exp(-i h t) psi0 and exp(-i(h - i Gamma)t) psi0 / norm, in the frame
-rotating with the mean energy of the block.  Reality diagnostics |Im z|/|z| are
-evaluated in the parallel-transport gauge, where arg z = phi.
+rotating with the mean energy of the block.  The phase difference delta phi is
+evaluated in the parallel-transport gauge, where arg z = phi.  Fig. 3(b) samples it
+away from the zeros of z (where the GP is undefined); Fig. 5(c) plots every sample,
+so that the short windows with delta phi = pi around the zeros are visible.  Membership in the protected family
+is tested with the distance D_P (dist_P), which is gauge invariant and has no
+singularities.
 
 Output (in ./figs):
   fig1_chain.pdf          symmetric-sector chains (paper Fig. 1)
@@ -94,7 +98,7 @@ def parity(d):
     return np.diag([(-1.0) ** m for m in range(d)])
 
 
-def setup(N, n, gam=0.1, p=0.05, k=0.25, J=-0.15, g=1.0, dD=0.0):
+def setup(N, n, gam=0.1, p=0.05, k=0.25, J=0.15, g=1.0, dD=0.0):
     chi = 2 * (k - J)
     D = chi * (2 * n - N) + dD
     d = min(N, n) + 1
@@ -151,6 +155,23 @@ def wrap(x):
     return (x + np.pi) % (2 * np.pi) - np.pi
 
 
+def dist_P(psi, Pdiag):
+    """Distance from the protected family P = {psi : P psi = e^{i beta} psi^*},
+    row by row:  D_P = sqrt(1 - |psi^T P psi|)  (Eq. distP of the paper).
+    The minimization over the global phase is built in:
+        (1/2) min_beta ||P psi - e^{i beta} psi^*||^2 = 1 - |psi^T P psi|,
+    reached at e^{i beta} = psi^T P psi / |psi^T P psi|.  It is evaluated as the
+    norm of that residual vector, because 1 - |psi^T P psi| loses half of the
+    digits when the state is close to P (floor ~1e-8 instead of ~1e-16).
+    Pdiag: diagonal of P in a basis where H is real."""
+    psi = np.atleast_2d(np.asarray(psi, dtype=complex))
+    psi = psi / norm(psi, axis=1)[:, None]
+    c = np.sum(Pdiag * psi * psi, axis=1)                 # psi^T P psi
+    a = np.abs(c)
+    ph = np.where(a > 0, c / np.where(a > 0, a, 1.0), 1.0)
+    return norm(Pdiag * psi - ph[:, None] * psi.conj(), axis=1) / np.sqrt(2)
+
+
 # ================================================================ Fig. 1
 def fig1_chain():
     fig, axes = plt.subplots(2, 1, figsize=(3.4, 2.3))
@@ -182,7 +203,7 @@ def fig1_chain():
 # ================================================================ Fig. 2
 def extra_site_energies():
     N, n = 5, 5
-    k, J = 0.25, -0.15
+    k, J = 0.25, 0.15
     chi0 = 2 * (k - J)
     m = np.arange(min(N, n) + 1)
     cases = [
@@ -279,7 +300,17 @@ def fig3_quantization():
                 acc = acc + tensor([e if i in pos else gr for i in range(N)]
                                    + [basis(Nc, n - mm)])
             vecs.append((acc / acc.norm()).full().ravel())
-        return H, c, np.array(vecs).T
+        V = np.array(vecs).T
+        # Frame rotating with the mean energy of the block.  Only a global phase,
+        # but it matters numerically: an ODE step applied to -i(ebar + h) is not a
+        # pure phase times a step of -i h, so with a large ebar the solver error of
+        # sesolve breaks the symmetry at the level of the tolerance (~1e-9).
+        ebar = np.trace(V.conj().T @ H.full() @ V).real / V.shape[1]
+        H = H - ebar * qeye(H.dims[0])
+        # P = prod_i(-sigma_z^(i)) = (-1)^{N_at}, in the product basis, where H and
+        # all jump operators are real (basis(2, 0) is the excited state)
+        Pdiag = tensor([-sigmaz()] * N + [qeye(Nc)]).full().diagonal().real
+        return H, c, V, Pdiag
 
     def transported(states, kind, ref0):
         """Pointer state followed by continuity, parallel transport, anchored."""
@@ -306,44 +337,57 @@ def fig3_quantization():
         return out
 
     N, n = 3, 3
-    k, J = 0.25, -0.15
+    k, J = 0.25, 0.15
     chi0 = 2 * (k - J)
     h, _, P, d = setup(N, n)
     psi0b, Om = balanced(h, P)
     opts = {"atol": 1e-12, "rtol": 1e-10, "nsteps": 200000}
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.5))
-    for lbl, dD, c, ls in [("locus", 0.0, "k", "-"),
+    # (a) distance from P of the GP-carrying state; D_P is gauge invariant, no
+    #     transport needed.  The closed evolution is computed only for reference:
+    #     off the chiral condition it gives almost the same curves (printed, not drawn),
+    #     because the detuning, not the dissipation, takes the state out of P.
+    for lbl, dD, c, ls in [(r"$\delta\Delta=0$", 0.0, "k", "-"),
                            (r"$\delta\Delta=0.05g$", 0.05, CA, "--"),
                            (r"$\delta\Delta=0.3g$", 0.3, CB, "-.")]:
-        H, cops, V = full(N, n, chi0 * (2 * n - N) + dD, chi0, k, J)
+        H, cops, V, Pd = full(N, n, chi0 * (2 * n - N) + dD, chi0, k, J)
         z0 = V @ psi0b
         psi0 = Qobj(z0, dims=[H.dims[0], [1] * len(H.dims[0])])
         ts = np.linspace(0, 4 * np.pi / Om, 401)
-        st = mesolve(H, psi0, ts, c_ops=cops, options=opts).states
-        y = []
-        for v in transported(st, "rho", z0):
-            zz = np.vdot(z0, v)
-            y.append(abs(zz.imag) / abs(zz) if abs(zz) > 1e-6 else np.nan)
-        ax1.semilogy(ts * Om / np.pi, np.maximum(y, 1e-17), ls, color=c, lw=1.2, label=lbl)
+        pg = transported(mesolve(H, psi0, ts, c_ops=cops, options=opts).states, "rho", z0)
+        pu = transported(sesolve(H, psi0, ts, options=opts).states, "ket", z0)
+        Dg, Du = dist_P(pg, Pd), dist_P(pu, Pd)
+        print(f"  dDelta = {dD:4.2f}:  max D_P open = {Dg.max():.2e},  closed = {Du.max():.2e},"
+              f"  max |difference| = {np.abs(Dg - Du).max():.2e}"
+              f"  (relative {np.abs(Dg - Du).max() / Dg.max():.1e})")
+        ax1.semilogy(ts * Om / np.pi, np.maximum(Dg, 1e-17), ls, color=c, lw=1.3, label=lbl)
     ax1.set_xlabel(r"$\Omega t/\pi$")
-    ax1.set_ylabel(r"$|\mathrm{Im}\,z|/|z|$")
-    ax1.set_ylim(1e-17, 50)
+    ax1.set_ylabel(r"$D_{\mathcal{P}}$")
+    ax1.set_ylim(1e-17, 1e3)
+    ax1.set_yticks([1e-15, 1e-10, 1e-5, 1])
     ax1.legend(loc="center right")
 
     dDs = np.linspace(-0.3, 0.3, 21)
-    dphis = []
-    for dD in dDs:
-        H, cops, V = full(N, n, chi0 * (2 * n - N) + dD, chi0, k, J)
+    Ts = [1.0, 2.0, 3.0, 4.0]                  # sampling times, in units of pi/Omega
+    ts = np.linspace(0, Ts[-1] * np.pi / Om, 401)
+    idx = [int(round(T / Ts[-1] * (len(ts) - 1))) for T in Ts]
+    dphis = np.zeros((len(Ts), len(dDs)))
+    for i, dD in enumerate(dDs):
+        H, cops, V, _ = full(N, n, chi0 * (2 * n - N) + dD, chi0, k, J)
         z0 = V @ psi0b
         psi0 = Qobj(z0, dims=[H.dims[0], [1] * len(H.dims[0])])
-        ts = np.linspace(0, 3.6 * np.pi / Om, 301)
         pg = transported(mesolve(H, psi0, ts, c_ops=cops, options=opts).states, "rho", z0)
         pu = transported(sesolve(H, psi0, ts, options=opts).states, "ket", z0)
-        dd = np.angle(np.vdot(z0, pg[-1])) - np.angle(np.vdot(z0, pu[-1]))
-        dphis.append(wrap(dd) / np.pi)
-    ax2.plot(dDs, dphis, "o-", color=CA, ms=3.5, lw=1.2)
-    ax2.axvline(0, color=CB, lw=1.0, ls=":")
+        for j, it in enumerate(idx):
+            dd = np.angle(np.vdot(z0, pg[it])) - np.angle(np.vdot(z0, pu[it]))
+            dphis[j, i] = wrap(dd) / np.pi
+    for j, (T, c, mk) in enumerate(zip(Ts, [CT, CP, CA, CB], "sD^o")):
+        ax2.plot(dDs, dphis[j], mk + "-", color=c, ms=3.2, lw=1.1,
+                 label=rf"$\Omega t/\pi={T:g}$")
+    ax2.legend(loc="lower right", fontsize=7.5)
+    print(np.round(dphis, 4))
+    ax2.axvline(0, color=CG, lw=0.8, ls=":")
     ax2.axhline(0, color=CG, lw=0.6)
     ax2.set_xlabel(r"$\delta\Delta/g$")
     ax2.set_ylabel(r"$\delta\phi/\pi$")
@@ -425,12 +469,12 @@ def fig5_bargmann():
 
     for ax, psi0, lab in [(axA, psi_in, "(a)"), (axB, psi_zm, "(b)")]:
         pu, pd = s.evolve(psi0, ts)
-        zu, zd = pu @ np.conj(pu[0]), pd @ np.conj(pd[0])
+        zu, zg = pu @ np.conj(pu[0]), pd @ np.conj(pd[0])
         ax.plot(zu.real, zu.imag, color="0.6", lw=2.4, zorder=1)
         spc = s.spc
         for c in range(ncyc):
             sl = slice(c * spc, (c + 1) * spc + 1)
-            ax.plot(zd[sl].real, zd[sl].imag, lw=1.0,
+            ax.plot(zg[sl].real, zg[sl].imag, lw=1.0,
                     color=cmap(0.06 + 0.86 * c / (ncyc - 1)), zorder=2)
         ax.plot(0, 0, "o", ms=4.5, mfc="w", mec="k", mew=1.1, zorder=6)
         ax.plot(1, 0, "*", ms=8, color="k", zorder=6)
@@ -446,22 +490,61 @@ def fig5_bargmann():
     axA.set_ylabel(r"$\mathrm{Im}\,z$")
     axB.tick_params(labelleft=False)
 
-    for psi0, lab, col, ls in [(psi_in, r"(a)", CA, "-"),
-                               (psi_unb, r"$\theta=0.4\pi$", CP, "--"),
-                               (psi_zm, r"(b)", CB, "-.")]:
-        _pu, pd = s.evolve(psi0, ts)
-        pd = parallel_transport(pd)          # (c) is a GP diagnostic: |Im z|/|z| = |sin phi_g|
-        zd = pd @ np.conj(pd[0])
-        r = np.abs(zd.imag) / np.maximum(np.abs(zd), 1e-300)
-        axC.semilogy(ts / s.T, np.maximum(r, 1e-17), ls, color=col, lw=1.1, label=lab)
+    # (c) |delta phi| in the parallel-transport gauge, at every sample (no cut near
+    #     the zeros of z).  On P the overlap is real, so delta phi is 0 or pi, defined
+    #     everywhere except exactly at a zero of z.  The windows with delta phi = pi
+    #     (Sec. IV D) sit next to the zeros of z_u = cos(Omega t), at t = (k + 1/2) T_R,
+    #     and last ~3e-4 T_R; a finer grid there (step 1e-6 T_R) resolves them.
+    #     Drawn as points, not lines (no vertical strokes at the jumps): a uniform
+    #     subset with PSC points per T_R, plus a few points inside each window of (a).
+    #     Samples at which z_u or z_g vanishes to machine precision (|z| < ZTOL) are
+    #     dropped: there arg z is round-off noise and the GP is undefined.  This only
+    #     removes the grid points that fall exactly on a zero of z_u.
+    #     The distance from P of each state is printed, not drawn: it is constant and
+    #     known analytically (0, 0.22, 1/sqrt2), and the mechanism test with D_P is
+    #     Fig. 3(a).
+    HW, NW = 2e-3, 4000                      # half-width (in T_R) and points per zero
+    PSC = 400                                # plotted points per T_R
+    ZTOL = 1e-10                             # |z| below this: GP undefined
+    tc = np.unique(np.concatenate(
+        [ts] + [np.linspace(k + 0.5 - HW, k + 0.5 + HW, NW) * s.T for k in range(ncyc)]))
+    for psi0, lab, col in [(psi_in, r"(a)", CA),
+                           (psi_unb, r"$\theta=0.4\pi$", CP),
+                           (psi_zm, r"(b)", CB)]:
+        pu, pd = s.evolve(psi0, tc)
+        Du, Dg = dist_P(pu, np.diag(s.P)), dist_P(pd, np.diag(s.P))
+        p0 = pu[0] / norm(pu[0])
+        zu = parallel_transport(pu) @ np.conj(p0)
+        zg = parallel_transport(pd) @ np.conj(p0)
+        dphi = np.abs(wrap(np.angle(zg) - np.angle(zu)))
+        y = np.maximum(dphi / np.pi, 1e-17)
+        und = np.minimum(np.abs(zu), np.abs(zg)) < ZTOL   # z = 0 to machine precision
+        win = (dphi / np.pi > 0.5) & ~und
+        idx = np.searchsorted(tc, ts[::s.spc // PSC])     # uniform subset (exact matches)
+        print(f"  {lab:>16}: dropped {np.count_nonzero(und[idx])} plotted samples with |z| < {ZTOL:g}"
+              f" (t/T_R = {np.round(tc[idx][und[idx]] / s.T, 4)})")
+        idx = idx[~und[idx]]
+        axC.scatter(tc[idx] / s.T, y[idx], s=1.5, color=col, lw=0, label=lab,
+                    zorder=4 if lab == "(a)" else 3)
+        if lab == "(a)":                                  # the windows, slightly larger
+            iw = np.flatnonzero(win)[::50]
+            axC.scatter(tc[iw] / s.T, y[iw], s=7, color=col, lw=0, zorder=5)
+        if lab == "(a)":
+            e = np.flatnonzero(np.diff(win.astype(int)))
+            w = (tc[e[1::2]] - tc[e[::2]]) / s.T
+            print(f"  {lab:>16}: {len(w)} windows with |dphi| = pi, length {w.min():.2e}..{w.max():.2e} T_R,"
+                  f" |dphi|/pi inside {dphi[win].min() / np.pi:.6f}..{dphi[win].max() / np.pi:.6f}")
+        print(f"  {lab:>16}: D_P open {Dg.min():.2e}..{Dg.max():.2e}, closed {Du.min():.2e}..{Du.max():.2e};"
+              f"  |dphi|/pi at t = {ncyc} T_R: {dphi[-1] / np.pi:.3e}")
+    axC.set_yscale("log")
     axC.set_xlabel(r"$t/T_R$")
-    axC.set_ylabel(r"$|\mathrm{Im}\,z_d|/|z_d|$")
+    axC.set_ylabel(r"$|\delta\phi|/\pi$")
     axC.set_xlim(0, ncyc)
-    axC.set_ylim(1e-17, 1e10)
+    axC.set_ylim(1e-17, 1e3)
     axC.set_yticks([1e-15, 1e-10, 1e-5, 1])
-    axC.legend(loc="upper right", ncol=3, fontsize=7.5, handlelength=1.6,
-               columnspacing=0.8)
-    panel(axC, "(c)", x=0.02, y=0.94)
+    axC.legend(loc="center right", bbox_to_anchor=(1.0, 0.29), ncol=3, fontsize=7.5,
+               handlelength=1.0, columnspacing=0.8, markerscale=3.5)
+    panel(axC, "(c)", x=0.02, y=0.985)
     save(fig, "fig5_bargmann")
 
 
@@ -596,7 +679,7 @@ def fig4_ray_deviation():
 
     # ---- (b) geometry, exaggerated delta = 0.5 g
     sx = TwoEmitters(gam=0.55, p=0.05, spc=4000)
-    tsx = sx.times(1)
+    tsx = sx.times(2)
     ax3 = fig.add_subplot(1, 2, 2, projection="3d")
     phi = np.linspace(0, 2 * np.pi, 400)
     ax3.plot(np.cos(phi), np.sin(phi), 0 * phi, color="0.55", lw=2.0, label="unitary")
